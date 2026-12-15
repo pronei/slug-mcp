@@ -6,7 +6,13 @@ all-features = true
 
 [advisories]
 # Add RUSTSEC ids here, each with a reason, only when an advisory doesn't apply.
-ignore = []
+ignore = [
+    # "Unmaintained" notices, not vulnerabilities, and no version fixes them.
+    # chrono also arrives through schemars. Drop these when the date handling
+    # moves to jiff.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no fixed version, migration to jiff is tracked separately" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained; no fixed version, migration to jiff is tracked separately" },
+]
 
 [licenses]
 allow = [

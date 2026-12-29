@@ -51,10 +51,12 @@ reserved for MCP framing on stdio transport, and for the token on `export-token`
    Three tests chain ids (menu → nutrition, occupancy → schedule, requirements →
    progress). A failure's first line is `<tool>: <what broke> — adapter <file> ←
    <upstream>`, taken from the `ADAPTERS` table. A protocol-level failure is retried
-   once after 15 s so a momentary blip isn't reported as drift.
+   once after 15 s, and a failing canary is re-run twice, three minutes apart, so an
+   outage of a few minutes isn't reported as drift.
    `SLUG_MCP_CANARY_URL=https://slug-mcp.fly.dev/mcp` points the same tests at a
    deployed server. `canary.yml` runs both targets daily and keeps one `canary`
-   issue per target current.
+   issue per target current. That issue is the only alert: the run stays green, the
+   body is edited in place, and a comment is posted only for a newly failing canary.
 4. **Coverage**: `cargo llvm-cov nextest --profile ci` (CI uploads to Codecov and
    the job summary). The spawned binary is instrumented too, so handler code in
    `server.rs` counts, not only the fixture-driven parsers.

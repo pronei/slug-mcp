@@ -26,11 +26,11 @@ impl Config {
 
         Ok(Self {
             data_dir,
-            bustime_api_key: std::env::var("SLUG_MCP_BUSTIME_KEY").ok(),
-            firms_map_key: std::env::var("SLUG_MCP_FIRMS_KEY").ok(),
-            airnow_api_key: std::env::var("AIRNOW_API_KEY").ok(),
-            ebird_api_key: std::env::var("EBIRD_API_KEY").ok(),
-            nps_api_key: std::env::var("NPS_API_KEY").ok(),
+            bustime_api_key: api_key("SLUG_MCP_BUSTIME_KEY"),
+            firms_map_key: api_key("SLUG_MCP_FIRMS_KEY"),
+            airnow_api_key: api_key("AIRNOW_API_KEY"),
+            ebird_api_key: api_key("EBIRD_API_KEY"),
+            nps_api_key: api_key("NPS_API_KEY"),
         })
     }
 
@@ -38,6 +38,15 @@ impl Config {
     pub fn session_path(&self) -> PathBuf {
         self.data_dir.join("session.enc")
     }
+}
+
+/// An unset GitHub Actions secret arrives as an empty variable, not a missing one.
+fn api_key(var: &str) -> Option<String> {
+    non_blank(std::env::var(var).ok())
+}
+
+fn non_blank(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.trim().is_empty())
 }
 
 fn dirs_fallback() -> Option<PathBuf> {
@@ -48,5 +57,18 @@ mod dirs {
     use std::path::PathBuf;
     pub fn home_dir() -> Option<PathBuf> {
         std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::non_blank;
+
+    #[test]
+    fn blank_keys_count_as_unset() {
+        assert_eq!(non_blank(None), None);
+        assert_eq!(non_blank(Some(String::new())), None);
+        assert_eq!(non_blank(Some("  ".into())), None);
+        assert_eq!(non_blank(Some("k".into())).as_deref(), Some("k"));
     }
 }

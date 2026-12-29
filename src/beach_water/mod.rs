@@ -16,6 +16,7 @@ const CKAN_BASE: &str = "https://data.ca.gov/api/3/action/datastore_search_sql";
 // Station codes aren't county-scoped (Orange County's "OSB01" also starts with
 // "O"), so the county comes from the BeachWatch project name.
 const PROJECT: &str = "BeachWatch_Santa Cruz County";
+const MAX_DAYS: u32 = 90;
 
 // ─── Request ───
 
@@ -26,7 +27,7 @@ pub struct BeachWaterQualityRequest {
     /// Santa Cruz County beaches.
     pub beach: Option<String>,
     /// Days back to search (default 30, max 90). Shows the most recent sample
-    /// per station within this window.
+    /// per station within this window, widening to 90 days when it is empty.
     pub days: Option<u32>,
 }
 
@@ -47,23 +48,33 @@ impl BeachWaterService {
         beach: Option<&str>,
         days: Option<u32>,
     ) -> Result<String> {
-        let days = days.unwrap_or(30).clamp(1, 90);
+        let days = days.unwrap_or(30).clamp(1, MAX_DAYS);
         let beach_lower = beach.map(|b| b.to_lowercase());
 
-        // Cache key: "all" when no beach filter
-        let beach_key = beach_lower.as_deref().unwrap_or("all");
-        let cache_key = format!("beach_water:{}:{}", beach_key, days);
+        let mut records = self.records(beach_lower.as_deref(), days).await?;
+        // data.ca.gov republishes BeachWatch in batches that can run a month
+        // behind, which leaves the default window empty between batches.
+        let mut widened_from = None;
+        if records.is_empty() && days < MAX_DAYS {
+            records = self.records(beach_lower.as_deref(), MAX_DAYS).await?;
+            if !records.is_empty() {
+                widened_from = Some(days);
+            }
+        }
 
+        Ok(format_output(&records, beach.is_some(), widened_from))
+    }
+
+    async fn records(&self, beach_lower: Option<&str>, days: u32) -> Result<Vec<CkanRecord>> {
+        // Cache key: "all" when no beach filter
+        let cache_key = format!("beach_water:{}:{}", beach_lower.unwrap_or("all"), days);
         let http = self.http.clone();
-        let beach_filter = beach_lower.clone();
-        let records = self
-            .cache
+        let beach_filter = beach_lower.map(str::to_string);
+        self.cache
             .get_or_fetch::<Vec<CkanRecord>, _, _>(&cache_key, 43200, move || async move {
                 fetch_records(&http, beach_filter.as_deref(), days).await
             })
-            .await?;
-
-        Ok(format_output(&records, beach.is_some()))
+            .await
     }
 }
 
@@ -332,7 +343,7 @@ fn sample_count(raw: &str) -> Option<u32> {
     (n >= 0.0 && n.fract() == 0.0).then_some(n as u32)
 }
 
-fn format_output(records: &[CkanRecord], filtered: bool) -> String {
+fn format_output(records: &[CkanRecord], filtered: bool, widened_from: Option<u32>) -> String {
     if records.is_empty() {
         let mut out = String::from("# Beach Water Quality — Santa Cruz County\n\n");
         write!(
@@ -379,19 +390,27 @@ fn format_output(records: &[CkanRecord], filtered: bool) -> String {
     if filtered {
         write!(
             out,
-            "_Showing latest samples from {} matching station(s). \
-             Samples collected weekly; results are 1-7 days old._\n\n",
+            "_Showing latest samples from {} matching station(s). ",
             station_count
         )
         .unwrap();
     } else {
         write!(
             out,
-            "_Showing latest samples from {} monitored beaches. \
-             Samples collected weekly; results are 1-7 days old._\n\n",
+            "_Showing latest samples from {} monitored beaches. ",
             station_count
         )
         .unwrap();
+    }
+    match widened_from {
+        Some(days) => write!(
+            out,
+            "No samples published in the last {days} days, so these are the newest from \
+             the last {MAX_DAYS}; the state dataset can trail the county's weekly sampling \
+             by several weeks._\n\n"
+        )
+        .unwrap(),
+        None => out.push_str("Samples collected weekly; results are 1-7 days old._\n\n"),
     }
 
     for (station_raw, (latest_date, recs)) in &latest_by_station {
@@ -680,7 +699,7 @@ mod tests {
             },
         ];
 
-        let output = format_output(&records, false);
+        let output = format_output(&records, false, None);
 
         // Header
         assert!(output.contains("# Beach Water Quality"));
@@ -710,8 +729,23 @@ mod tests {
     }
 
     #[test]
+    fn widened_window_says_so_and_drops_the_freshness_claim() {
+        let records = parse_ckan_body(CKAN_FIXTURE).unwrap();
+        let out = format_output(&records, false, Some(30));
+        assert!(
+            out.contains("No samples published in the last 30 days"),
+            "{out}"
+        );
+        assert!(!out.contains("results are 1-7 days old"), "{out}");
+        // The unwidened header is unchanged.
+        let out = format_output(&records, false, None);
+        assert!(out.contains("results are 1-7 days old"), "{out}");
+        assert!(!out.contains("No samples published"), "{out}");
+    }
+
+    #[test]
     fn empty_results_message() {
-        let output = format_output(&[], false);
+        let output = format_output(&[], false, None);
         assert!(output.contains("No recent samples found"));
         assert!(output.contains("broadening the search window"));
     }
@@ -767,7 +801,7 @@ mod tests {
             latitude: None,
             longitude: None,
         }];
-        let out = format_output(&records, false);
+        let out = format_output(&records, false, None);
         // An analyte with no AB411 threshold must not claim "Pass" no matter
         // how large the value is.
         assert!(!out.contains("Pass"), "unexpected Pass status:\n{}", out);
@@ -799,7 +833,7 @@ mod tests {
         assert!(nullish.longitude.is_none());
 
         // The live-shape records render with real threshold checks.
-        let out = format_output(&records, false);
+        let out = format_output(&records, false, None);
         assert!(out.contains("## Rio del Mar Beach (O110)"));
         assert!(
             out.contains(
@@ -841,7 +875,7 @@ mod tests {
             latitude: None,
             longitude: None,
         };
-        let out = format_output(&[rec], false);
+        let out = format_output(&[rec], false, None);
         assert!(
             out.contains("| 30-day geo mean (E. coli, 1 sample) | 20.0 | <126 |"),
             "{out}"

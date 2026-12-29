@@ -3,6 +3,10 @@
 # Fly server over HTTPS (also finds deploy, secret and egress problems). A
 # failing test names the tool and its adapter file; each target keeps one open
 # `canary` issue current and closes it when everything passes again.
+#
+# The issue is the only alert. Its body is edited in place, which notifies
+# nobody; a comment goes out only when a canary that wasn't already listed
+# starts failing. The run itself stays green, or GitHub would email daily.
 name: Upstream canary
 
 on:
@@ -26,7 +30,7 @@ jobs:
   canary:
     name: canary (${{ matrix.target }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -83,12 +87,17 @@ jobs:
             --jq ".[] | select(.title | startswith(\"$TITLE\")) | .number" | head -n1)
           if [ "$FAILED" != "0" ]; then
             if [ -n "$existing" ]; then
-              gh issue comment "$existing" --body-file canary-issue-body.md
+              failing() { sed -n 's/^### `\(.*\)`$/\1/p' | sort -u; }
+              new=$(comm -13 <(gh issue view "$existing" --json body --jq .body | tr -d '\r' | failing) \
+                <(failing < canary-issue-body.md) | paste -sd ' ' -)
+              gh issue edit "$existing" --title "$TITLE ($FAILED failing)" --body-file canary-issue-body.md
+              if [ -n "$new" ]; then
+                gh issue comment "$existing" --body "Newly failing: $new. Run: $RUN_URL"
+              fi
             else
               gh issue create --title "$TITLE ($FAILED failing)" --label canary --body-file canary-issue-body.md
             fi
-            echo "::error::$FAILED live canaries failed against the $TARGET; see the job summary"
-            exit 1
+            echo "::warning::$FAILED live canaries failed against the $TARGET; see the job summary"
           elif [ -n "$existing" ]; then
             gh issue close "$existing" --comment "All live canaries passed on $(date -u +%F): $RUN_URL"
           fi

@@ -18,7 +18,9 @@ report-name = "slug-mcp"
 # call that hangs for over four minutes.
 [profile.live]
 fail-fast = false
-retries = 0
+# Upstream timeouts usually clear within minutes. Only a canary that fails all
+# three attempts is reported.
+retries = { backoff = "fixed", count = 2, delay = "3m" }
 # Four upstream calls at a time keeps us under NOAA and ERDDAP rate limits.
 test-threads = 4
 slow-timeout = { period = "120s", terminate-after = 2 }

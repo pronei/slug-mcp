@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed — canary failures of 2026-11-27
+- **`get_beach_water_quality`**: when the requested window has no samples, the tool now widens to 90 days and says so, instead of answering "No recent samples found". data.ca.gov republishes BeachWatch in batches that can run a month behind (newest sample 2026-10-28 on 2026-11-27), which left the default 30-day window empty.
+- **Library canary**: a closed day and a broken LibCal parser both print "No open rooms parsed", so the canary now looks up to a week ahead and fails only when no day has a bookable room. It failed on the Thanksgiving closure.
+
+### Fixed — daily canary alerts (2026-12-28)
+- **Blank API keys count as unset.** An empty `SLUG_MCP_BUSTIME_KEY` made the server call BusTime with no key and fail; it now gives the "not configured" text. Applies to all five keys.
+- **Canaries accept closures**: the dining canary asks for every hall and passes when all are closed, the bus canary passes on "No service scheduled", and the CHP canary passes when the tool reports CHP's broken feed copy.
+- **Fewer notifications**: a failing canary is re-run twice, three minutes apart. The `canary` issue is edited in place, with a comment only for a newly failing canary, and the run no longer fails (which emailed every day).
+
 ### Added — CI, coverage, Dependabot and live canaries (2026-11-19)
 - **GitHub Actions CI** (`.github/workflows/ci.yml`): rustfmt, clippy (`-D warnings`) and the test suite (unit tests plus `tests/mcp_protocol.rs`) on both feature sets, an MSRV check on Rust 1.89, `cargo deny` (licenses, bans and sources block; new advisories are reported without blocking PRs), and coverage via `cargo-llvm-cov`, uploaded to Codecov and the job summary. Callable with `workflow_call`, so the Fly deploy can gate on it.
 - **Live upstream canaries** (`tests/live_canary.rs`, all `#[ignore]`): one test per public tool against its real upstream. Each asserts the output markers its formatter promises and that no raw HTML entity reaches the model; the group-exercise canary also checks the schedule is for the current quarter. Three tests chain ids (menu → nutrition, occupancy → schedule, requirements → progress). A failure's first line names the tool, what broke, and the adapter file and upstream from the `ADAPTERS` table. `SLUG_MCP_CANARY_URL` points the same tests at a deployed server.

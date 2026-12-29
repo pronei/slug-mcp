@@ -312,6 +312,9 @@ struct Expect {
     /// Upstream conditions that are documented, not drift: a protocol or tool
     /// error whose message contains one of these passes.
     tolerated_errors: &'static [&'static str],
+    /// The same for data: text the tool prints when the upstream is up but has
+    /// nothing to give (no buses running). Any of these passes without markers.
+    quiet_states: &'static [&'static str],
     /// An extra check on the text, for drift that keeps the output's shape but
     /// serves stale data.
     check: Option<TextCheck>,
@@ -323,6 +326,7 @@ impl Expect {
             markers,
             keyed_by: None,
             tolerated_errors: &[],
+            quiet_states: &[],
             check: None,
         }
     }
@@ -332,12 +336,18 @@ impl Expect {
             markers,
             keyed_by: Some(env_var),
             tolerated_errors: &[],
+            quiet_states: &[],
             check: None,
         }
     }
 
     const fn tolerating(mut self, errors: &'static [&'static str]) -> Self {
         self.tolerated_errors = errors;
+        self
+    }
+
+    const fn or_quiet(mut self, states: &'static [&'static str]) -> Self {
+        self.quiet_states = states;
         self
     }
 
@@ -420,6 +430,10 @@ async fn canary(tool: &str, args: Value, expect: Expect) -> String {
             expect.keyed_by.unwrap_or_default(),
             preview(text)
         );
+        return text.clone();
+    }
+
+    if expect.quiet_states.iter().any(|state| text.contains(state)) {
         return text.clone();
     }
 
@@ -511,16 +525,22 @@ canary!(
     Expect::markers(&["# UCSC Dining Hours", "\n### "])
 );
 
-/// Menu → nutrition label, chained on a recipe id the menu printed.
+const ALL_HALLS_CLOSED: &str = "No dining halls are open on";
+
+/// Menu → nutrition label, chained on a recipe id the menu printed. Asks for
+/// every hall because any single one can be shut for a break.
 #[tokio::test]
 #[ignore = "live upstream canary"]
 async fn dining_menu_then_nutrition_label() {
     let menu = canary(
         "get_dining_menu",
-        json!({ "hall": "College Nine" }),
-        Expect::markers(&["College Nine Dining Hall", "### ", "(recipe: "]),
+        json!({}),
+        Expect::markers(&["Dining Hall", "### ", "(recipe: "]).tolerating(&[ALL_HALLS_CLOSED]),
     )
     .await;
+    if menu.contains(ALL_HALLS_CLOSED) {
+        return;
+    }
     let recipe = menu
         .split("(recipe: ")
         .nth(1)
@@ -570,12 +590,32 @@ canary!(
     Expect::markers(&["## UCSC Group Exercise Schedule", "### "])
         .checking(group_exercise_is_current)
 );
-canary!(
-    library_study_rooms,
-    "get_study_room_availability",
-    { "library": "McHenry" },
-    Expect::markers(&["## McHenry Library", "Reserve a room"])
-);
+/// A closed day (holidays, breaks) and a broken LibCal parser both come back
+/// as "No open rooms parsed", so look up to a week ahead: only a week with no
+/// bookable day at all means the adapter lost the grid.
+#[tokio::test]
+#[ignore = "live upstream canary"]
+async fn library_study_rooms() {
+    let today = chrono::Utc::now()
+        .with_timezone(&chrono_tz::US::Pacific)
+        .date_naive();
+    for ahead in 0..=7 {
+        let date = (today + chrono::Duration::days(ahead)).to_string();
+        let text = canary(
+            "get_study_room_availability",
+            json!({ "library": "McHenry", "date": date }),
+            Expect::markers(&["## McHenry Library"]),
+        )
+        .await;
+        if text.contains("Reserve a room") {
+            return;
+        }
+    }
+    panic!(
+        "get_study_room_availability: no bookable room on any of the next 8 days, so LibCal or the parser changed shape — adapter {}",
+        adapter_for("get_study_room_availability")
+    );
+}
 canary!(
     academics_class_search,
     "search_classes",
@@ -654,6 +694,7 @@ canary!(
     "get_bus_predictions",
     { "stop": "Science Hill" },
     Expect::keyed("SLUG_MCP_BUSTIME_KEY", &["Bus arrivals at", "Science Hill"])
+        .or_quiet(&["No service scheduled"])
 );
 canary!(
     transit_vehicles,
@@ -680,7 +721,9 @@ canary!(
     traffic_incidents,
     "get_traffic_incidents",
     {},
+    // CHP's load balancer hands some callers a cut-off feed for hours at a time.
     Expect::markers(&["# CHP Incidents"])
+        .or_quiet(&["CHP is sending this server a broken copy of its incident feed"])
 );
 canary!(
     traffic_lane_closures,
